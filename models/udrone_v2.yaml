@@ -1,0 +1,76 @@
+# ╔══════════════════════════════════════════════════════════════════════╗
+# ║  μDroneYOLO v2  —  640px edition                                     ║
+# ║  Target: <2M params | mAP50 ≥50% | mAP50:95 ≥30% @ imgsz=640        ║
+# ╠══════════════════════════════════════════════════════════════════════╣
+# ║  Novel contributions over YOLOv12n:                                  ║
+# ║                                                                      ║
+# ║  1. DSABlockD @ P3 backbone — dilated asymmetric DW (1×9 + 9×1      ║
+# ║     effective RF) captures horizontal/vertical context around 6-12px  ║
+# ║     objects at 80×80 feature maps without striding.                  ║
+# ║                                                                      ║
+# ║  2. DSABlock @ P2 backbone + neck — isotropic version for fine       ║
+# ║     detail preservation at 160×160 feature maps.                    ║
+# ║                                                                      ║
+# ║  3. ContextBridge — direct P5→P2 semantic injection.                 ║
+# ║     At 640px, FPN chain P5→P4→P3→P2 loses ~60% of P5 semantics via  ║
+# ║     concat-dilution.  ContextBridge shortcuts with 1×1 proj + gated  ║
+# ║     bilinear upsample.  Novel — not in YOLOv12n or any VisDrone paper.║
+# ║                                                                      ║
+# ║  4. SCDown (YOLOv10) for all backbone downsampling steps.            ║
+# ║  5. A2C2f (YOLOv12) at P5 only for area-attention global context.    ║
+# ║  6. C3k2 (YOLO11) for feature aggregation in neck.                   ║
+# ║  7. P2/P3/P4 tri-scale detection — P5 dropped.                       ║
+# ║  8. WIoU v3 loss (patched via udrone_modules.py).                    ║
+# ╠══════════════════════════════════════════════════════════════════════╣
+# ║  Channel plan:  [16, 32, 64, 128, 192]                               ║
+# ║  At 640px: P2=160×160, P3=80×80, P4=40×40, P5=20×20                 ║
+# ╚══════════════════════════════════════════════════════════════════════╝
+
+nc: 10
+
+backbone:
+  # [from, n, module, args]
+  #                                         out_ch  spatial  note
+  - [-1, 1, Conv,      [16, 3, 2]]       #  16ch  320×320  stem
+  - [-1, 1, Conv,      [32, 3, 2]]       #  32ch  160×160  P2 entry
+  - [-1, 1, C3k2,      [32, False]]      #  32ch  160×160  P2 features
+  - [-1, 1, DSABlock,  [32]]             #  32ch  160×160  P2 save ←── idx=3
+  - [-1, 1, SCDown,    [64, 3, 2]]       #  64ch   80×80   P3 down
+  - [-1, 2, C3k2,      [64, False]]      #  64ch   80×80   P3 features
+  - [-1, 1, DSABlockD, [64]]             #  64ch   80×80   P3 dilated, save ←── idx=6
+  - [-1, 1, SCDown,    [128, 3, 2]]      # 128ch   40×40   P4 down
+  - [-1, 2, C3k2,      [128, True]]      # 128ch   40×40   P4 save ←── idx=8
+  - [-1, 1, SCDown,    [192, 3, 2]]      # 192ch   20×20   P5 down
+  - [-1, 1, A2C2f,     [192, 1]]         # 192ch   20×20   area attention
+  - [-1, 1, SPPF,      [192, 5]]         # 192ch   20×20   P5 save ←── idx=11
+
+head:
+  # ── FPN: top-down ────────────────────────────────────────────────────
+  - [-1,     1, nn.Upsample, [None, 2, 'nearest']]  # 12  192ch  40×40
+  - [[-1,8], 1, Concat,      [1]]                   # 13  320ch  40×40   cat(P4)
+  - [-1,     1, C3k2,        [128, False]]           # 14  128ch  40×40   neck_P4 ←── idx=14
+
+  - [-1,     1, nn.Upsample, [None, 2, 'nearest']]  # 15  128ch  80×80
+  - [[-1,6], 1, Concat,      [1]]                   # 16  192ch  80×80   cat(P3)
+  - [-1,     1, C3k2,        [64, False]]            # 17   64ch  80×80
+  - [-1,     1, DSABlock,    [64]]                   # 18   64ch  80×80   neck_P3 ←── idx=18
+
+  - [-1,     1, nn.Upsample, [None, 2, 'nearest']]  # 19   64ch 160×160
+  - [[-1,3], 1, Concat,      [1]]                   # 20   96ch 160×160  cat(P2)
+  - [-1,     1, C3k2,        [32, False]]            # 21   32ch 160×160
+  - [-1,     1, DSABlock,    [32]]                   # 22   32ch 160×160  neck_P2 ←── idx=22
+
+  # ── ContextBridge: P5 → P2  (direct semantic injection, NOVEL) ──────
+  # Takes [P5_sppf(idx=11), neck_P2(idx=22)], outputs 32ch 160×160
+  - [[11,22],1, ContextBridge, [192, 32]]            # 23   32ch 160×160  ◄── HEAD P2  idx=23
+
+  # ── PAN: bottom-up ───────────────────────────────────────────────────
+  - [-1,      1, SCDown,     [64, 3, 2]]             # 24   64ch  80×80
+  - [[-1,18], 1, Concat,     [1]]                    # 25  128ch  80×80   cat(neck_P3)
+  - [-1,      1, C3k2,       [64, False]]             # 26   64ch  80×80   ◄── HEAD P3  idx=26
+
+  - [-1,      1, SCDown,     [128, 3, 2]]            # 27  128ch  40×40
+  - [[-1,14], 1, Concat,     [1]]                    # 28  256ch  40×40   cat(neck_P4)
+  - [-1,      1, C3k2,       [128, False]]            # 29  128ch  40×40   ◄── HEAD P4  idx=29
+
+  - [[23, 26, 29], 1, Detect, [nc]]                  # 30  Detect(P2@160, P3@80, P4@40)

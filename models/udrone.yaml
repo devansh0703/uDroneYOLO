@@ -1,0 +1,50 @@
+# μDroneYOLO — Ultra-lightweight drone detection model
+# Key innovations vs YOLOv12n:
+#   1. P2 (160x160) extra head for tiny objects — drops P5 (20x20)
+#   2. GhostC2f backbone blocks (Ghost bottlenecks in C2f style)
+#   3. GhostConv downsampling throughout
+#   4. Bidirectional FPN+PAN neck with C3Ghost
+#   5. Channels tuned for <2M params: [16,32,64,128,192]
+#
+# Strides: P2=4, P3=8, P4=16  (VisDrone objects are mostly tiny)
+# Params target: ~1.3M   mAP50 target: ≥50%   mAP50:95 target: ≥30%
+
+nc: 10  # VisDrone classes
+
+backbone:
+  #  [from,  n, module,      args]
+  - [-1, 1, Conv,        [16, 3, 2]]          # 0  P1/2   320x320  16ch
+  - [-1, 1, GhostConv,   [32, 3, 2]]          # 1  P2/4   160x160  32ch
+  - [-1, 1, GhostC2f,    [32, 1, True]]        # 2  P2     160x160  32ch  << save
+  - [-1, 1, GhostConv,   [64, 3, 2]]          # 3  P3/8    80x80   64ch
+  - [-1, 1, GhostC2f,    [64, 2, True]]        # 4  P3      80x80   64ch  << save
+  - [-1, 1, GhostConv,   [128, 3, 2]]         # 5  P4/16   40x40  128ch
+  - [-1, 1, GhostC2f,    [128, 2, True]]       # 6  P4      40x40  128ch  << save
+  - [-1, 1, GhostConv,   [192, 3, 2]]         # 7  P5/32   20x20  192ch
+  - [-1, 1, GhostC2f,    [192, 1, True]]       # 8  P5      20x20  192ch
+  - [-1, 1, SPPF,        [192, 5]]             # 9  P5_spp  20x20  192ch  << save
+
+head:
+  # ---- FPN top-down path ----
+  - [-1, 1, nn.Upsample,  [None, 2, 'nearest']]  # 10   40x40  192ch
+  - [[-1, 6], 1, Concat,  [1]]                   # 11   40x40  320ch  (192+128)
+  - [-1, 1, C3Ghost,      [128, False]]            # 12   40x40  128ch  << save
+
+  - [-1, 1, nn.Upsample,  [None, 2, 'nearest']]  # 13   80x80  128ch
+  - [[-1, 4], 1, Concat,  [1]]                   # 14   80x80  192ch  (128+64)
+  - [-1, 1, C3Ghost,      [64, False]]             # 15   80x80   64ch  << save
+
+  - [-1, 1, nn.Upsample,  [None, 2, 'nearest']]  # 16  160x160  64ch
+  - [[-1, 2], 1, Concat,  [1]]                   # 17  160x160  96ch  (64+32)
+  - [-1, 1, C3Ghost,      [32, False]]             # 18  160x160  32ch  <<< P2 detect
+
+  # ---- PAN bottom-up path ----
+  - [-1, 1, GhostConv,    [32, 3, 2]]             # 19   80x80   32ch
+  - [[-1, 15], 1, Concat, [1]]                   # 20   80x80   96ch  (32+64)
+  - [-1, 1, C3Ghost,      [64, False]]             # 21   80x80   64ch  <<< P3 detect
+
+  - [-1, 1, GhostConv,    [64, 3, 2]]             # 22   40x40   64ch
+  - [[-1, 12], 1, Concat, [1]]                   # 23   40x40  192ch  (64+128)
+  - [-1, 1, C3Ghost,      [128, False]]            # 24   40x40  128ch  <<< P4 detect
+
+  - [[18, 21, 24], 1, Detect, [nc]]              # 25  Detect(P2, P3, P4)

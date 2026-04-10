@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.env
+.env
+.venv
+venv/
+ENV/
+
+# Jupyter Notebooks
+.ipynb_checkpoints/
+
+# VS Code
+.vscode/
+.history/
+
+# Ultralytics/YOLO
+runs/
+weights/
+
+# Data
+*.cache
+*.h5
+*.ckpt
+*.pth
+*.pt
+*.npz
+*.npy
+*.log
+
+# Datasets
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.swp
+*.swo
+*~
+
+
+# Ignore large Postman/Chat logs
+/.config/Code/User/workspaceStorage/
